@@ -4,6 +4,18 @@
 #include <iostream>
 #include <stdexcept>
 #include <cstring>
+#include <fcntl.h>
+#include <cerrno>
+
+void setNonBlocking(int fd) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags == -1) {
+        throw std::runtime_error("Failed to get file descriptor flags");
+    }
+    if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1) {
+        throw std::runtime_error("Failed to set non-blocking mode");
+    }
+}
 
 TCPServer::TCPServer(int port) : port(port) {
     // 1. Create the socket file descriptor
@@ -11,6 +23,7 @@ TCPServer::TCPServer(int port) : port(port) {
     if (server_fd == -1) {
         throw std::runtime_error("Failed to create socket");
     }
+    setNonBlocking(server_fd);
     // 2. Clear the memory and configure the server address
     std::memset(&address, 0, sizeof(address));
     address.sin_family = AF_INET;
@@ -37,4 +50,24 @@ void TCPServer::start() {
     }
 
     std::cout << "Matching Engine listening on port " << port << std::endl;
+}
+
+int TCPServer::get_fd() const {
+    return server_fd;
+}
+
+int TCPServer::accept_client() {
+    struct sockaddr_in client_addr;
+    socklen_t client_len = sizeof(client_addr);
+
+    int client_fd = accept(server_fd, (struct sockaddr*)&client_addr, &client_len);
+    if (client_fd == -1) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            return -1;
+        }
+        throw std::runtime_error("accept failed");
+    }
+
+    setNonBlocking(client_fd);
+    return client_fd;
 }

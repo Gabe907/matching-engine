@@ -11,6 +11,8 @@ class TCPServer {
     public:
         TCPServer(int port);
         ~TCPServer();
+        int get_fd() const;
+        int accept_client();
 
         void start();
 };
