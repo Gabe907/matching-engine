@@ -1,6 +1,8 @@
 #include <iostream>
 #include <unordered_map>
+#include <vector>
 #include <cstring>
+#include <cerrno>
 #include <unistd.h>
 #include <sys/epoll.h>
 #include "../common/TCPServer.h"
@@ -9,12 +11,36 @@
 #include "../common/ConnectionBuffer.h"
 #include "OrderBook.h"
 
+void flush_output(int fd, std::vector<char>& out_buf) {
+    if (out_buf.empty()) {
+        return;
+    }
+
+    size_t total_sent = 0;
+    while (total_sent < out_buf.size()) {
+        ssize_t sent = write(fd, out_buf.data() + total_sent, out_buf.size() - total_sent);
+        if (sent < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                continue; // Kernel send buffer temporarily full; retry
+            }
+            std::cerr << "Write error on fd " << fd << "\n";
+            break;
+        }
+        total_sent += static_cast<size_t>(sent);
+    }
+
+    out_buf.clear();
+}
+
 int main() {
     TCPServer server(8080);
 
     EventLoop loop;
     OrderBook book;
     std::unordered_map<int, ConnectionBuffer> connections;
+
+    std::vector<char> out_buf;
+    out_buf.reserve(65536);
 
     int server_fd = server.get_fd();
 
@@ -45,10 +71,10 @@ int main() {
                     }
                     if (status == 0 || status == -2) {
                         std::cout << "Client disconnected: fd " << client_fd << "\n";
-                        int fd = client_fd;       // Save to local stack variable
-                        connections.erase(fd);    // Use captured `connections` while lambda is still alive
-                        loop.remove_fd(fd);       // Safe to destroy the lambda now
-                        close(fd);                // Uses local stack `fd`, never touches the lambda
+                        int fd = client_fd;
+                        connections.erase(fd);
+                        loop.remove_fd(fd);
+                        close(fd);
                         return;
                     }
 
@@ -58,12 +84,9 @@ int main() {
                             NewOrder req;
                             std::memcpy(&req, payload, sizeof(NewOrder));
 
-                            book.add_order(req, [client_fd](const ExecutionReport& report) {
-                                // Send the 27-byte execution report directly back over TCP
-                                ssize_t sent = write(client_fd, &report, sizeof(report));
-                                if (sent < 0) {
-                                    std::cerr << "Write error on fd " << client_fd << "\n";
-                                }
+                            book.add_order(req, [&out_buf](const ExecutionReport& report) {
+                                const char* raw = reinterpret_cast<const char*>(&report);
+                                out_buf.insert(out_buf.end(), raw, raw + sizeof(report));
                             });
                         } else if (header.type == MsgType::CancelOrder && header.length == sizeof(CancelOrder)) {
                             CancelOrder req;
@@ -71,6 +94,9 @@ int main() {
                             book.cancel_order(req.order_id);
                         }
                     });
+
+                    // Flush all execution reports from this read chunk in one syscall
+                    flush_output(client_fd, out_buf);
                 }
             });
         }
