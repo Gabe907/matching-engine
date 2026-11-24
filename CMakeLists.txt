@@ -8,5 +8,9 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -march=native -Wall -Wextra -pthread
 
 include_directories(common)
 
-add_executable(server server/main.cpp)
+add_executable(server 
+    server/main.cpp
+    common/TCPServer.cpp
+    common/EventLoop.cpp
+)
 add_executable(client client/main.cpp)
