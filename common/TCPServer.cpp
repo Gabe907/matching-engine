@@ -23,12 +23,30 @@ TCPServer::TCPServer(int port) : port(port) {
     if (server_fd == -1) {
         throw std::runtime_error("Failed to create socket");
     }
-    setNonBlocking(server_fd);
+
+    // Allow immediate port reuse on restart
+    int opt = 1;
+    if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
+        throw std::runtime_error("setsockopt failed");
+    }
+
     // 2. Clear the memory and configure the server address
     std::memset(&address, 0, sizeof(address));
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = INADDR_ANY;
     address.sin_port = htons(port);
+
+    // 3. Bind the socket to the port
+    if (bind(server_fd, (struct sockaddr*)&address, sizeof(address)) < 0) {
+        throw std::runtime_error("bind failed");
+    }
+
+    // 4. Start listening for incoming connections
+    if (listen(server_fd, SOMAXCONN) < 0) {
+        throw std::runtime_error("listen failed");
+    }
+
+    setNonBlocking(server_fd);
 }
 
 TCPServer::~TCPServer() {
@@ -65,7 +83,7 @@ int TCPServer::accept_client() {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             return -1;
         }
-        throw std::runtime_error("accept failed");
+        throw std::runtime_error(std::string("accept failed: ") + std::strerror(errno));
     }
 
     setNonBlocking(client_fd);
