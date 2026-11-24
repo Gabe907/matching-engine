@@ -13,6 +13,4 @@ class TCPServer {
         ~TCPServer();
         int get_fd() const;
         int accept_client();
-
-        void start();
 };

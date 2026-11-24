@@ -56,20 +56,6 @@ TCPServer::~TCPServer() {
     }
 }
 
-void TCPServer::start() {
-    // 3. Bind the socket to the address
-    if (bind(server_fd, (struct sockaddr*)(&address), sizeof(address)) < 0) {
-        throw std::runtime_error("Failed to bind socket");
-    }
-
-    // 4. Listen for incoming connections
-    if (listen(server_fd, 5) < 0) {
-        throw std::runtime_error("Failed to listen on socket");
-    }
-
-    std::cout << "Matching Engine listening on port " << port << std::endl;
-}
-
 int TCPServer::get_fd() const {
     return server_fd;
 }

@@ -11,7 +11,6 @@
 
 int main() {
     TCPServer server(8080);
-    server.start();
 
     EventLoop loop;
     OrderBook book;
@@ -46,9 +45,10 @@ int main() {
                     }
                     if (status == 0 || status == -2) {
                         std::cout << "Client disconnected: fd " << client_fd << "\n";
-                        loop.remove_fd(client_fd);
-                        close(client_fd);
-                        connections.erase(client_fd);
+                        int fd = client_fd;       // Save to local stack variable
+                        connections.erase(fd);    // Use captured `connections` while lambda is still alive
+                        loop.remove_fd(fd);       // Safe to destroy the lambda now
+                        close(fd);                // Uses local stack `fd`, never touches the lambda
                         return;
                     }
 
