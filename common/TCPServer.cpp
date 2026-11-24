@@ -6,6 +6,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <cerrno>
+#include <netinet/tcp.h>
 
 void setNonBlocking(int fd) {
     int flags = fcntl(fd, F_GETFL, 0);
@@ -71,6 +72,9 @@ int TCPServer::accept_client() {
         }
         throw std::runtime_error(std::string("accept failed: ") + std::strerror(errno));
     }
+
+    int flag = 1;
+    setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &flag, sizeof(flag));
 
     setNonBlocking(client_fd);
     return client_fd;

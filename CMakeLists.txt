@@ -14,3 +14,4 @@ add_executable(server
     common/EventLoop.cpp
 )
 add_executable(client client/main.cpp)
+add_executable(benchmark client/benchmark.cpp)

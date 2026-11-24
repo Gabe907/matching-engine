@@ -27,7 +27,9 @@ void send_new_order(int fd, uint64_t id, uint64_t price, uint32_t qty, Side side
     req.quantity = qty;
     req.side = side;
 
-    write(fd, &req, sizeof(req));
+    if (write(fd, &req, sizeof(req)) < 0) {
+        perror("write");
+    }
 }
 
 void send_cancel(int fd, uint64_t id) {
@@ -36,7 +38,9 @@ void send_cancel(int fd, uint64_t id) {
     req.header.type = MsgType::CancelOrder;
     req.order_id = id;
 
-    write(fd, &req, sizeof(req));
+    if (write(fd, &req, sizeof(req)) < 0) {
+        perror("write");
+    }
 }
 
 void print_exec_report(int fd) {
