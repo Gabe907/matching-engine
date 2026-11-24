@@ -15,6 +15,8 @@ class EventLoop {
         EventLoop();
         ~EventLoop();
 
+        void remove_fd(int fd);
+
         void add_fd(int fd, uint32_t events, std::function<void()> callback);
 
         void run();
