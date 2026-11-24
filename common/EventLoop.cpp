@@ -26,6 +26,12 @@ void EventLoop::add_fd(int fd, uint32_t events, std::function<void()> callback) 
     callbacks[fd] = std::move(callback);
 }
 
+void EventLoop::remove_fd(int fd) {
+    epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, nullptr);
+    callbacks.erase(fd);
+    close(fd);
+}
+
 void EventLoop::run() {
     while (true) {
         int num_events = epoll_wait(epoll_fd, events.data(), events.size(), -1);
