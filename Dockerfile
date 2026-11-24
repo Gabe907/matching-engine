@@ -7,7 +7,10 @@ RUN apt-get update && apt-get install -y \
     cmake \
     gdb \
     netcat-openbsd \
-    && rm -rf /var/lib/apt/lists/*
+    linux-tools-common \
+    linux-tools-generic \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf $(find /usr/lib/linux-tools* -name perf | head -n 1) /usr/local/bin/perf
 
 
 WORKDIR /app
