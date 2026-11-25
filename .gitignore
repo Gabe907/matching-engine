@@ -2,4 +2,4 @@ build/
 .cache/
 compile_commands.json
 perf.data*
-flamegraph_*.svg
+/flamegraph_*.svg
