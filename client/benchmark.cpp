@@ -44,6 +44,14 @@ NewOrder make_order(uint64_t id, uint64_t price, uint32_t qty, Side side) {
     return req;
 }
 
+CancelOrder make_cancel(uint64_t id) {
+    CancelOrder req{};
+    req.header.length = sizeof(CancelOrder);
+    req.header.type = MsgType::CancelOrder;
+    req.order_id = id;
+    return req;
+}
+
 int main() {
     int sock = socket(AF_INET, SOCK_STREAM, 0);
     if (sock < 0) {
@@ -126,6 +134,90 @@ int main() {
     std::cout << "Time:       " << total_sec << " s\n";
     std::cout << "Throughput: " << static_cast<uint64_t>(total_orders / total_sec) << " orders/sec\n";
 
+    // 4. Deep-Book Stress Test: 10,000 resting orders + 100,000 mixed ops
+    constexpr int SEED_PER_SIDE = 5000;
+    std::vector<uint64_t> active_ids;
+    active_ids.reserve(SEED_PER_SIDE * 2);
+
+    std::vector<NewOrder> seed_buf;
+    seed_buf.reserve(SEED_PER_SIDE * 2);
+
+    for (int i = 0; i < SEED_PER_SIDE; ++i) {
+        uint64_t buy_id = next_id++;
+        seed_buf.push_back(make_order(buy_id, 100 + (i % 500), 100, Side::Buy));
+        active_ids.push_back(buy_id);
+
+        uint64_t sell_id = next_id++;
+        seed_buf.push_back(make_order(sell_id, 1000 + (i % 500), 100, Side::Sell));
+        active_ids.push_back(sell_id);
+    }
+    write_exact(sock, seed_buf.data(), seed_buf.size() * sizeof(NewOrder));
+
+    // Wait for server to finish seeding using one sync match in the spread
+    NewOrder sync_sell = make_order(next_id++, 800, 100, Side::Sell);
+    NewOrder sync_buy  = make_order(next_id++, 800, 100, Side::Buy);
+    write_exact(sock, &sync_sell, sizeof(sync_sell));
+    write_exact(sock, &sync_buy, sizeof(sync_buy));
+    read_exact(sock, reports, sizeof(reports));
+
+    constexpr int DEEP_BATCHES = 1000;
+    constexpr int CANCELS_PER_BATCH = 40;
+    constexpr int ADDS_PER_BATCH = 40;
+    constexpr int MATCH_PAIRS_PER_BATCH = 10;
+
+    std::vector<char> mixed_send_buf;
+    mixed_send_buf.reserve(
+        CANCELS_PER_BATCH * sizeof(CancelOrder) +
+        (ADDS_PER_BATCH + MATCH_PAIRS_PER_BATCH * 2) * sizeof(NewOrder)
+    );
+    std::vector<ExecutionReport> deep_recv_buf(MATCH_PAIRS_PER_BATCH * 2);
+
+    size_t cancel_cursor = 0;
+    auto d_start = Clock::now();
+
+    for (int b = 0; b < DEEP_BATCHES; ++b) {
+        mixed_send_buf.clear();
+
+        // 40 cancels + 40 replacement resting orders
+        for (int i = 0; i < CANCELS_PER_BATCH; ++i) {
+            size_t idx = (cancel_cursor + i * 13) % active_ids.size();
+            CancelOrder c = make_cancel(active_ids[idx]);
+            const char* c_raw = reinterpret_cast<const char*>(&c);
+            mixed_send_buf.insert(mixed_send_buf.end(), c_raw, c_raw + sizeof(c));
+
+            uint64_t new_id = next_id++;
+            bool is_buy = (idx % 2 == 0);
+            uint64_t price = is_buy ? (100 + ((b + i) % 500)) : (1000 + ((b + i) % 500));
+            NewOrder o = make_order(new_id, price, 100, is_buy ? Side::Buy : Side::Sell);
+            const char* o_raw = reinterpret_cast<const char*>(&o);
+            mixed_send_buf.insert(mixed_send_buf.end(), o_raw, o_raw + sizeof(o));
+
+            active_ids[idx] = new_id;
+        }
+        cancel_cursor = (cancel_cursor + CANCELS_PER_BATCH) % active_ids.size();
+
+        // 10 crossing pairs (20 orders) at price 800 to trigger 20 reports
+        for (int i = 0; i < MATCH_PAIRS_PER_BATCH; ++i) {
+            NewOrder s = make_order(next_id++, 800, 100, Side::Sell);
+            NewOrder u = make_order(next_id++, 800, 100, Side::Buy);
+            const char* s_raw = reinterpret_cast<const char*>(&s);
+            const char* u_raw = reinterpret_cast<const char*>(&u);
+            mixed_send_buf.insert(mixed_send_buf.end(), s_raw, s_raw + sizeof(s));
+            mixed_send_buf.insert(mixed_send_buf.end(), u_raw, u_raw + sizeof(u));
+        }
+
+        write_exact(sock, mixed_send_buf.data(), mixed_send_buf.size());
+        read_exact(sock, deep_recv_buf.data(), deep_recv_buf.size() * sizeof(ExecutionReport));
+    }
+
+    auto d_end = Clock::now();
+    double deep_sec = std::chrono::duration<double>(d_end - d_start).count();
+    double deep_ops = static_cast<double>(DEEP_BATCHES) * (CANCELS_PER_BATCH + ADDS_PER_BATCH + MATCH_PAIRS_PER_BATCH * 2);
+
+    std::cout << "\n=== Deep-Book Stress Test (" << static_cast<int>(deep_ops) << " mixed ops, 10k resting) ===\n";
+    std::cout << "Time:       " << deep_sec << " s\n";
+    std::cout << "Throughput: " << static_cast<uint64_t>(deep_ops / deep_sec) << " ops/sec\n";
+    
     close(sock);
     return 0;
 }
