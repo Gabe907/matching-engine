@@ -153,23 +153,35 @@ private:
 
 class OrderBook {
 public:
-    // Defaults: 131,072 max resting orders, 262,144 hash table slots (<= 50% load)
-    OrderBook(size_t pool_capacity = 131072, size_t map_capacity = 262144)
-        : pool_(pool_capacity), order_lookup_(map_capacity) {}
+    // Supports integer tick prices in [1, max_price - 1]
+    OrderBook(size_t pool_capacity = 131072, size_t map_capacity = 262144, size_t max_price = 100000)
+        : pool_(pool_capacity),
+          order_lookup_(map_capacity),
+          bids_(max_price),
+          asks_(max_price),
+          max_price_(max_price),
+          best_bid_(0),
+          best_ask_(max_price),
+          bid_count_(0),
+          ask_count_(0) {}
 
     template <typename Callback>
     void add_order(const NewOrder& req, Callback&& on_exec) {
+        if (req.price == 0 || req.price >= max_price_) {
+            return; // Out of supported tick range
+        }
+
         uint32_t remaining_qty = req.quantity;
 
         if (req.side == Side::Buy) {
-            match_order(req.order_id, req.price, remaining_qty, asks_, std::less_equal<uint64_t>{}, on_exec);
+            match_buy(req.order_id, req.price, remaining_qty, on_exec);
             if (remaining_qty > 0) {
-                rest_order(req.order_id, req.price, remaining_qty, Side::Buy, bids_);
+                rest_order(req.order_id, req.price, remaining_qty, Side::Buy);
             }
         } else {
-            match_order(req.order_id, req.price, remaining_qty, bids_, std::greater_equal<uint64_t>{}, on_exec);
+            match_sell(req.order_id, req.price, remaining_qty, on_exec);
             if (remaining_qty > 0) {
-                rest_order(req.order_id, req.price, remaining_qty, Side::Sell, asks_);
+                rest_order(req.order_id, req.price, remaining_qty, Side::Sell);
             }
         }
     }
@@ -180,10 +192,27 @@ public:
             return false;
         }
 
+        uint64_t price = node->price;
         if (node->side == Side::Buy) {
-            remove_from_book(node, bids_);
+            bids_[price].remove(node);
+            --bid_count_;
+            if (bid_count_ == 0) {
+                best_bid_ = 0;
+            } else if (price == best_bid_ && bids_[best_bid_].empty()) {
+                while (best_bid_ > 0 && bids_[best_bid_].empty()) {
+                    --best_bid_;
+                }
+            }
         } else {
-            remove_from_book(node, asks_);
+            asks_[price].remove(node);
+            --ask_count_;
+            if (ask_count_ == 0) {
+                best_ask_ = max_price_;
+            } else if (price == best_ask_ && asks_[best_ask_].empty()) {
+                while (best_ask_ < max_price_ && asks_[best_ask_].empty()) {
+                    ++best_ask_;
+                }
+            }
         }
 
         order_lookup_.erase(order_id);
@@ -192,80 +221,109 @@ public:
     }
 
 private:
-    template <typename BookType, typename PriceCheck, typename Callback>
-    void match_order(uint64_t incoming_id, uint64_t incoming_price, uint32_t& remaining_qty,
-                     BookType& opposite_book, PriceCheck can_match, Callback&& on_exec) {
-        while (remaining_qty > 0 && !opposite_book.empty()) {
-            auto best_level = opposite_book.begin();
-            uint64_t best_price = best_level->first;
-
-            if (!can_match(best_price, incoming_price)) {
-                break;
-            }
-
-            PriceLevel& level = best_level->second;
-            while (remaining_qty > 0 && !level.empty()) {
-                OrderNode* resting = level.head;
-                uint32_t trade_qty = std::min(remaining_qty, resting->quantity);
-
-                remaining_qty -= trade_qty;
-                resting->quantity -= trade_qty;
-
-                ExecutionReport incoming_exec{};
-                incoming_exec.order_id = incoming_id;
-                incoming_exec.exec_price = best_price;
-                incoming_exec.exec_qty = trade_qty;
-                incoming_exec.leaves_qty = remaining_qty;
-                on_exec(incoming_exec);
-
-                ExecutionReport resting_exec{};
-                resting_exec.order_id = resting->order_id;
-                resting_exec.exec_price = best_price;
-                resting_exec.exec_qty = trade_qty;
-                resting_exec.leaves_qty = resting->quantity;
-                on_exec(resting_exec);
-
-                if (resting->quantity == 0) {
-                    order_lookup_.erase(resting->order_id);
-                    level.remove(resting);
-                    pool_.deallocate(resting);
-                }
-            }
+    template <typename Callback>
+    void match_buy(uint64_t incoming_id, uint64_t incoming_price, uint32_t& remaining_qty, Callback&& on_exec) {
+        while (remaining_qty > 0 && best_ask_ < max_price_ && best_ask_ <= incoming_price) {
+            PriceLevel& level = asks_[best_ask_];
+            match_level(incoming_id, best_ask_, remaining_qty, level, ask_count_, on_exec);
 
             if (level.empty()) {
-                opposite_book.erase(best_level);
+                if (ask_count_ == 0) {
+                    best_ask_ = max_price_;
+                } else {
+                    while (best_ask_ < max_price_ && asks_[best_ask_].empty()) {
+                        ++best_ask_;
+                    }
+                }
             }
         }
     }
 
-    template <typename BookType>
-    void rest_order(uint64_t order_id, uint64_t price, uint32_t quantity, Side side, BookType& book) {
+    template <typename Callback>
+    void match_sell(uint64_t incoming_id, uint64_t incoming_price, uint32_t& remaining_qty, Callback&& on_exec) {
+        while (remaining_qty > 0 && best_bid_ > 0 && best_bid_ >= incoming_price) {
+            PriceLevel& level = bids_[best_bid_];
+            match_level(incoming_id, best_bid_, remaining_qty, level, bid_count_, on_exec);
+
+            if (level.empty()) {
+                if (bid_count_ == 0) {
+                    best_bid_ = 0;
+                } else {
+                    while (best_bid_ > 0 && bids_[best_bid_].empty()) {
+                        --best_bid_;
+                    }
+                }
+            }
+        }
+    }
+
+    template <typename Callback>
+    void match_level(uint64_t incoming_id, uint64_t exec_price, uint32_t& remaining_qty,
+                     PriceLevel& level, size_t& opposite_count, Callback&& on_exec) {
+        while (remaining_qty > 0 && !level.empty()) {
+            OrderNode* resting = level.head;
+            uint32_t trade_qty = std::min(remaining_qty, resting->quantity);
+
+            remaining_qty -= trade_qty;
+            resting->quantity -= trade_qty;
+
+            ExecutionReport incoming_exec{};
+            incoming_exec.order_id = incoming_id;
+            incoming_exec.exec_price = exec_price;
+            incoming_exec.exec_qty = trade_qty;
+            incoming_exec.leaves_qty = remaining_qty;
+            on_exec(incoming_exec);
+
+            ExecutionReport resting_exec{};
+            resting_exec.order_id = resting->order_id;
+            resting_exec.exec_price = exec_price;
+            resting_exec.exec_qty = trade_qty;
+            resting_exec.leaves_qty = resting->quantity;
+            on_exec(resting_exec);
+
+            if (resting->quantity == 0) {
+                order_lookup_.erase(resting->order_id);
+                level.remove(resting);
+                pool_.deallocate(resting);
+                --opposite_count;
+            }
+        }
+    }
+
+    void rest_order(uint64_t order_id, uint64_t price, uint32_t quantity, Side side) {
         OrderNode* node = pool_.allocate();
         if (!node) {
-            return; // Pool exhausted
+            return;
         }
         node->order_id = order_id;
         node->price = price;
         node->quantity = quantity;
         node->side = side;
 
-        book[price].push_back(node);
-        order_lookup_.insert(order_id, node);
-    }
-
-    template <typename BookType>
-    void remove_from_book(OrderNode* node, BookType& book) {
-        auto level_it = book.find(node->price);
-        if (level_it != book.end()) {
-            level_it->second.remove(node);
-            if (level_it->second.empty()) {
-                book.erase(level_it);
+        if (side == Side::Buy) {
+            bids_[price].push_back(node);
+            ++bid_count_;
+            if (price > best_bid_) {
+                best_bid_ = price;
+            }
+        } else {
+            asks_[price].push_back(node);
+            ++ask_count_;
+            if (price < best_ask_) {
+                best_ask_ = price;
             }
         }
+
+        order_lookup_.insert(order_id, node);
     }
 
     OrderPool pool_;
     FlatOrderMap order_lookup_;
-    std::map<uint64_t, PriceLevel, std::greater<uint64_t>> bids_;
-    std::map<uint64_t, PriceLevel> asks_;
+    std::vector<PriceLevel> bids_;
+    std::vector<PriceLevel> asks_;
+    size_t max_price_;
+    uint64_t best_bid_;
+    uint64_t best_ask_;
+    size_t bid_count_;
+    size_t ask_count_;
 };
