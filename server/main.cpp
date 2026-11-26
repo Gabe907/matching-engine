@@ -1,4 +1,5 @@
 #include <iostream>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #include <cstring>
@@ -10,6 +11,7 @@
 #include "../common/Protocol.h"
 #include "../common/ConnectionBuffer.h"
 #include "OrderBook.h"
+#include "MarketDataPublisher.h"
 
 void flush_output(int fd, std::vector<char>& out_buf) {
     if (out_buf.empty()) {
@@ -32,8 +34,11 @@ void flush_output(int fd, std::vector<char>& out_buf) {
     out_buf.clear();
 }
 
-int main() {
+int main(int argc, char* argv[]) {
     TCPServer server(8080);
+
+    bool enable_udp = (argc > 1 && std::string(argv[1]) == "--udp");
+    MarketDataPublisher publisher("127.0.0.1", 9000);
 
     EventLoop loop;
     OrderBook book;
@@ -84,14 +89,35 @@ int main() {
                             NewOrder req;
                             std::memcpy(&req, payload, sizeof(NewOrder));
 
-                            book.add_order(req, [&out_buf](const ExecutionReport& report) {
+                            uint64_t prev_bid = book.best_bid();
+                            uint64_t prev_ask = book.best_ask();
+                            uint64_t last_price = 0;
+                            uint32_t last_qty = 0;
+                            bool traded = false;
+
+                            book.add_order(req, [&](const ExecutionReport& report) {
                                 const char* raw = reinterpret_cast<const char*>(&report);
                                 out_buf.insert(out_buf.end(), raw, raw + sizeof(report));
+                                last_price = report.exec_price;
+                                last_qty = report.exec_qty;
+                                traded = true;
                             });
+
+                            if (enable_udp && (traded || book.best_bid() != prev_bid || book.best_ask() != prev_ask)) {
+                                publisher.publish(book.best_bid(), book.best_ask(), last_price, last_qty);
+                            }
                         } else if (header.type == MsgType::CancelOrder && header.length == sizeof(CancelOrder)) {
                             CancelOrder req;
                             std::memcpy(&req, payload, sizeof(CancelOrder));
-                            book.cancel_order(req.order_id);
+
+                            uint64_t prev_bid = book.best_bid();
+                            uint64_t prev_ask = book.best_ask();
+
+                            if (book.cancel_order(req.order_id) && enable_udp) {
+                                if (book.best_bid() != prev_bid || book.best_ask() != prev_ask) {
+                                    publisher.publish(book.best_bid(), book.best_ask(), 0, 0);
+                                }
+                            }
                         }
                     });
 

@@ -220,6 +220,9 @@ public:
         return true;
     }
 
+    uint64_t best_bid() const { return best_bid_; }
+    uint64_t best_ask() const { return best_ask_ == max_price_ ? 0 : best_ask_; }
+
 private:
     template <typename Callback>
     void match_buy(uint64_t incoming_id, uint64_t incoming_price, uint32_t& remaining_qty, Callback&& on_exec) {
