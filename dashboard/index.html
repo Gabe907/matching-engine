@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HFT Arbitrage Terminal</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0d1117; color: #e6edf3;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 24px;
+    }
+    h1 { font-size: 1.25rem; margin-bottom: 18px; color: #58a6ff; }
+    .grid {
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      gap: 14px; margin-bottom: 24px;
+    }
+    .card {
+      background: #161b22; border: 1px solid #30363d;
+      border-radius: 8px; padding: 16px;
+    }
+    .label { font-size: 0.75rem; color: #8b949e; text-transform: uppercase; }
+    .value { font-size: 1.6rem; font-weight: bold; margin-top: 6px; }
+    .green { color: #3fb950; }
+    .blue { color: #58a6ff; }
+    table {
+      width: 100%; border-collapse: collapse;
+      background: #161b22; border: 1px solid #30363d; border-radius: 8px;
+      overflow: hidden;
+    }
+    th, td {
+      text-align: left; padding: 10px 14px;
+      border-bottom: 1px solid #21262d; font-size: 0.85rem;
+    }
+    th { color: #8b949e; background: #0d1117; }
+    .buy { color: #3fb950; }
+    .sell { color: #f85149; }
+  </style>
+</head>
+<body>
+  <h1>HFT Dual-Exchange Arbitrage Monitor</h1>
+
+  <div class="grid">
+    <div class="card">
+      <div class="label">Total PnL</div>
+      <div class="value green" id="pnl">$0.00</div>
+    </div>
+    <div class="card">
+      <div class="label">Arb Trades</div>
+      <div class="value blue" id="trades">0</div>
+    </div>
+    <div class="card">
+      <div class="label">Avg Latency</div>
+      <div class="value" id="latency">0 us</div>
+    </div>
+    <div class="card">
+      <div class="label">Last Spread</div>
+      <div class="value green" id="spread">+0 ticks</div>
+    </div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Buy Leg</th>
+        <th>Sell Leg</th>
+        <th>Spread</th>
+        <th>Latency</th>
+        <th>Cumulative PnL</th>
+      </tr>
+    </thead>
+    <tbody id="tape"></tbody>
+  </table>
+
+  <script>
+    const tape = document.getElementById("tape");
+    const pnlEl = document.getElementById("pnl");
+    const tradesEl = document.getElementById("trades");
+    const latencyEl = document.getElementById("latency");
+    const spreadEl = document.getElementById("spread");
+
+    let totalLatency = 0;
+    let count = 0;
+
+    const es = new EventSource("/events");
+    es.onmessage = (event) => {
+      const d = JSON.parse(event.data);
+      count++;
+      totalLatency += d.latency_us;
+
+      pnlEl.textContent = `$${d.pnl.toFixed(2)}`;
+      tradesEl.textContent = d.id;
+      latencyEl.textContent = `${Math.round(totalLatency / count)} us`;
+      spreadEl.textContent = `+${d.spread} ticks`;
+
+      const row = document.createElement("tr");
+      row.innerHTML = `
+        <td>#${d.id}</td>
+        <td class="buy">BUY ${d.buy_ex} @ ${(d.buy_px / 100).toFixed(2)}</td>
+        <td class="sell">SELL ${d.sell_ex} @ ${(d.sell_px / 100).toFixed(2)}</td>
+        <td class="green">+${d.spread}</td>
+        <td>${d.latency_us} us</td>
+        <td class="green">$${d.pnl.toFixed(2)}</td>
+      `;
+      tape.prepend(row);
+      if (tape.children.length > 25) {
+        tape.removeChild(tape.lastChild);
+      }
+    };
+  </script>
+</body>
+</html>

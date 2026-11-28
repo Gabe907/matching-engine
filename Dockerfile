@@ -11,9 +11,9 @@ RUN apt-get update && apt-get install -y \
     linux-tools-generic \
     git \
     perl \
+    python3 \
     && rm -rf /var/lib/apt/lists/* \
     && ln -sf $(find /usr/lib/linux-tools* -name perf | head -n 1) /usr/local/bin/perf \
     && git clone --depth 1 https://github.com/brendangregg/FlameGraph.git /opt/FlameGraph
-
 
 WORKDIR /app
