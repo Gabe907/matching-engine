@@ -16,3 +16,4 @@ add_executable(server
 add_executable(client client/main.cpp)
 add_executable(benchmark client/benchmark.cpp)
 add_executable(udp_listener client/udp_listener.cpp)
+add_executable(test_orderbook tests/test_orderbook.cpp)
