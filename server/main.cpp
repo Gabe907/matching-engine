@@ -35,10 +35,24 @@ void flush_output(int fd, std::vector<char>& out_buf) {
 }
 
 int main(int argc, char* argv[]) {
-    TCPServer server(8080);
+    uint16_t tcp_port = 8080;
+    uint16_t udp_port = 9000;
+    bool enable_udp = false;
 
-    bool enable_udp = (argc > 1 && std::string(argv[1]) == "--udp");
-    MarketDataPublisher publisher("127.0.0.1", 9000);
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--udp") {
+            enable_udp = true;
+        } else if (arg == "--port" && i + 1 < argc) {
+            tcp_port = static_cast<uint16_t>(std::stoi(argv[++i]));
+        } else if (arg == "--udp-port" && i + 1 < argc) {
+            udp_port = static_cast<uint16_t>(std::stoi(argv[++i]));
+            enable_udp = true;
+        }
+    }
+
+    TCPServer server(tcp_port);
+    MarketDataPublisher publisher("127.0.0.1", udp_port);
 
     EventLoop loop;
     OrderBook book;
@@ -128,7 +142,11 @@ int main(int argc, char* argv[]) {
         }
     });
 
-    std::cout << "Matching engine listening on port 8080...\n";
+    std::cout << "Matching engine listening on TCP port " << tcp_port;
+    if (enable_udp) {
+        std::cout << " (UDP port " << udp_port << ")";
+    }
+    std::cout << "...\n";
     loop.run();
 
     return 0;
